@@ -30,7 +30,7 @@ data class VocaSettings(
 
 data class DeckDetails(val deckIndex: Int, val cards: List<VocaCard>)
 
-data class RecentFile(val uri: Uri, val name: String)
+data class RecentFile(val uri: Uri, val name: String, val deckStats: List<Int> = emptyList())
 
 class VocaViewModel : ViewModel() {
     private val _uiState = MutableStateFlow<VocaUiState>(VocaUiState.FileSelection)
@@ -73,10 +73,37 @@ class VocaViewModel : ViewModel() {
             prefs.edit().putStringSet("recent_files_v2", newUris).remove("recent_files").apply()
         }
 
-        _recentFiles.value = newUris.map { entry ->
-            val parts = entry.split("|", limit = 2)
-            RecentFile(Uri.parse(parts[0]), if (parts.size > 1) parts[1] else "Unknown")
-        }.sortedBy { it.name }
+        _recentFiles.value = newUris.map { it.toRecentFile() }.sortedWith(Comparator { a, b -> NATURAL_ORDER.compare(a.name, b.name) })
+
+        // Backfill stats for entries that don't have them yet
+        viewModelScope.launch {
+            val missing = _recentFiles.value.filter { it.deckStats.isEmpty() }
+            for (file in missing) {
+                try {
+                    val stats = withContext(Dispatchers.IO) {
+                        context.contentResolver.openInputStream(file.uri)?.use { stream ->
+                            val data = cc.trsk.vocageforandroid.data.VocaPersistence.read(stream)
+                            val numDecks = if (data.session.decks.isNotEmpty()) data.session.decks.size else 11
+                            val s = MutableList(numDecks) { 0 }
+                            data.cards.forEach { card -> if (card.deck in 0 until numDecks) s[card.deck]++ }
+                            s.toList()
+                        }
+                    } ?: continue
+
+                    withContext(Dispatchers.IO) {
+                        val p = context.getSharedPreferences("voca_prefs", Context.MODE_PRIVATE)
+                        val existing = p.getStringSet("recent_files_v2", emptySet())?.toMutableSet() ?: mutableSetOf()
+                        existing.removeAll { it.startsWith("${file.uri}|") }
+                        existing.add("${file.uri}|${file.name}|${stats.joinToString(",")}")
+                        p.edit().putStringSet("recent_files_v2", existing).commit()
+                    }
+
+                    _recentFiles.value = _recentFiles.value.map {
+                        if (it.uri == file.uri) it.copy(deckStats = stats) else it
+                    }
+                } catch (_: Exception) { }
+            }
+        }
     }
 
     private suspend fun getFileName(context: Context, uri: Uri): String = withContext(Dispatchers.IO) {
@@ -90,15 +117,13 @@ class VocaViewModel : ViewModel() {
 
     private suspend fun addRecentFile(context: Context, uri: Uri) = withContext(Dispatchers.IO) {
         val name = getFileName(context, uri)
+        val stats = _deckStats.value.joinToString(",")
         val prefs = context.getSharedPreferences("voca_prefs", Context.MODE_PRIVATE)
         val existing = prefs.getStringSet("recent_files_v2", emptySet())?.toMutableSet() ?: mutableSetOf()
         existing.removeAll { it.startsWith("${uri}|") }
-        existing.add("${uri}|${name}")
+        existing.add("${uri}|${name}|${stats}")
         prefs.edit().putStringSet("recent_files_v2", existing).apply()
-        _recentFiles.value = existing.map { entry ->
-            val parts = entry.split("|", limit = 2)
-            RecentFile(Uri.parse(parts[0]), if (parts.size > 1) parts[1] else "Unknown")
-        }.sortedBy { it.name }
+        _recentFiles.value = existing.map { it.toRecentFile() }.sortedWith(Comparator { a, b -> NATURAL_ORDER.compare(a.name, b.name) })
     }
 
     fun removeRecentFile(context: Context, uri: Uri) {
@@ -109,6 +134,33 @@ class VocaViewModel : ViewModel() {
         _recentFiles.value = _recentFiles.value.filter { it.uri != uri }
     }
 
+    fun registerFile(context: Context, uri: Uri) {
+        viewModelScope.launch {
+            try {
+                val stats = withContext(Dispatchers.IO) {
+                    context.contentResolver.openInputStream(uri)?.use { stream ->
+                        val data = cc.trsk.vocageforandroid.data.VocaPersistence.read(stream)
+                        val numDecks = if (data.session.decks.isNotEmpty()) data.session.decks.size else 11
+                        val s = MutableList(numDecks) { 0 }
+                        data.cards.forEach { card -> if (card.deck in 0 until numDecks) s[card.deck]++ }
+                        s.toList()
+                    }
+                } ?: return@launch
+                val name = withContext(Dispatchers.IO) { getFileName(context, uri) }
+                withContext(Dispatchers.IO) {
+                    val prefs = context.getSharedPreferences("voca_prefs", Context.MODE_PRIVATE)
+                    val existing = prefs.getStringSet("recent_files_v2", emptySet())?.toMutableSet() ?: mutableSetOf()
+                    existing.removeAll { it.startsWith("${uri}|") }
+                    existing.add("${uri}|${name}|${stats.joinToString(",")}")
+                    prefs.edit().putStringSet("recent_files_v2", existing).commit()
+                    _recentFiles.value = existing.map { it.toRecentFile() }.sortedWith(Comparator { a, b -> NATURAL_ORDER.compare(a.name, b.name) })
+                }
+            } catch (e: Exception) {
+                Toast.makeText(context, "Could not read file: ${e.message}", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+
     fun loadFile(context: Context, uri: Uri) {
         viewModelScope.launch {
             try {
@@ -117,8 +169,8 @@ class VocaViewModel : ViewModel() {
                 } ?: return@launch
                 currentData = data
                 currentUri = uri
-                addRecentFile(context, uri)
                 updateStats()
+                addRecentFile(context, uri)
                 startSession(context)
             } catch (e: Exception) {
                 Toast.makeText(context, "Error loading file: ${e.message}", Toast.LENGTH_SHORT).show()
@@ -230,6 +282,7 @@ class VocaViewModel : ViewModel() {
                         }
                     }
                 }
+                addRecentFile(context, uri)
                 closeWithoutSaving()
             } catch (e: Exception) {
                 Toast.makeText(context, "Error saving: ${e.message}", Toast.LENGTH_SHORT).show()
@@ -244,4 +297,25 @@ class VocaViewModel : ViewModel() {
     }
 
     fun dismissDeckDetails() { _selectedDeckDetails.value = null }
+}
+
+private val NATURAL_ORDER = Comparator<String> { a, b ->
+    val regex = Regex("(\\d+|\\D+)")
+    val pa = regex.findAll(a.lowercase()).map { it.value }.toList()
+    val pb = regex.findAll(b.lowercase()).map { it.value }.toList()
+    for (i in 0 until minOf(pa.size, pb.size)) {
+        val na = pa[i].toLongOrNull()
+        val nb = pb[i].toLongOrNull()
+        val c = if (na != null && nb != null) na.compareTo(nb) else pa[i].compareTo(pb[i])
+        if (c != 0) return@Comparator c
+    }
+    pa.size.compareTo(pb.size)
+}
+
+private fun String.toRecentFile(): RecentFile {
+    val parts = split("|", limit = 3)
+    val uri = Uri.parse(parts[0])
+    val name = if (parts.size > 1) parts[1] else "Unknown"
+    val stats = if (parts.size > 2) parts[2].split(",").mapNotNull { it.toIntOrNull() } else emptyList()
+    return RecentFile(uri, name, stats)
 }

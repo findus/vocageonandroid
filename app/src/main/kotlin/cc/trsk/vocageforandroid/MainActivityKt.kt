@@ -23,6 +23,7 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
@@ -53,7 +54,7 @@ fun FileSelectionScreen(viewModel: VocaViewModel = viewModel()) {
                 android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION or
                 android.content.Intent.FLAG_GRANT_WRITE_URI_PERMISSION
             )
-            viewModel.loadFile(context, uri)
+            viewModel.registerFile(context, uri)
         }
     }
 
@@ -75,14 +76,17 @@ fun FileSelectionScreen(viewModel: VocaViewModel = viewModel()) {
                 Text("Open a vocabulary file to get started", textAlign = TextAlign.Center)
             }
         } else {
-            LazyColumn(Modifier.fillMaxSize().padding(padding)) {
+            LazyColumn(
+                Modifier.fillMaxSize().padding(padding),
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
                 items(recentFiles, key = { it.uri.toString() }) { file ->
-                    SwipeToRevealDeleteItem(
-                        name = file.name,
+                    FileOverviewTile(
+                        file = file,
                         onOpen = { viewModel.loadFile(context, file.uri) },
                         onDelete = { viewModel.removeRecentFile(context, file.uri) }
                     )
-                    HorizontalDivider()
                 }
             }
         }
@@ -342,6 +346,90 @@ fun DeckStatsBar(stats: List<Int>, activeDeck: Int? = null, onDeckClick: (Int) -
                         else -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.3f)
                     }
                 )
+            }
+        }
+    }
+}
+
+@Composable
+fun FileOverviewTile(file: cc.trsk.vocageforandroid.ui.RecentFile, onOpen: () -> Unit, onDelete: () -> Unit) {
+    val deleteButtonWidth = 72.dp
+    val deleteButtonWidthPx = with(LocalDensity.current) { deleteButtonWidth.toPx() }
+    val fullSwipeThreshold = deleteButtonWidthPx * 2.5f
+    val offsetX = remember { Animatable(0f) }
+    val scope = rememberCoroutineScope()
+
+    fun snapBack() { scope.launch { offsetX.animateTo(0f, spring(dampingRatio = Spring.DampingRatioMediumBouncy)) } }
+    fun snapReveal() { scope.launch { offsetX.animateTo(-deleteButtonWidthPx, spring(stiffness = Spring.StiffnessMedium)) } }
+    fun dismiss() { scope.launch { offsetX.animateTo(-2000f, tween(220)); onDelete() } }
+
+    val total = file.deckStats.sum().takeIf { it > 0 } ?: 1
+
+    Box(Modifier.fillMaxWidth()) {
+        Box(
+            Modifier
+                .align(Alignment.CenterEnd)
+                .width(deleteButtonWidth)
+                .matchParentSize()
+                .background(MaterialTheme.colorScheme.error, MaterialTheme.shapes.medium)
+                .clickable { dismiss() },
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(Icons.Default.Delete, contentDescription = "Delete", tint = MaterialTheme.colorScheme.onError)
+        }
+
+        Card(
+            modifier = Modifier
+                .fillMaxWidth()
+                .offset { IntOffset(offsetX.value.roundToInt(), 0) }
+                .pointerInput(file.uri) {
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        var totalDrag = androidx.compose.ui.geometry.Offset.Zero
+                        var isDragging = false
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val change = event.changes.find { it.id == down.id } ?: break
+                            val delta = change.positionChange()
+                            totalDrag += delta
+                            if (!isDragging && abs(totalDrag.x) > viewConfiguration.touchSlop) isDragging = true
+                            if (isDragging) {
+                                change.consume()
+                                scope.launch { offsetX.snapTo((offsetX.value + delta.x).coerceIn(-fullSwipeThreshold * 1.2f, 0f)) }
+                            }
+                            if (!change.pressed) break
+                        }
+                        if (!isDragging) { if (offsetX.value < 0f) snapBack() else onOpen() }
+                        else when {
+                            offsetX.value < -fullSwipeThreshold -> dismiss()
+                            offsetX.value < -deleteButtonWidthPx / 2f -> snapReveal()
+                            else -> snapBack()
+                        }
+                    }
+                },
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
+        ) {
+            Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
+                Text(file.name, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+                if (file.deckStats.isNotEmpty() && total > 0) {
+                    Spacer(Modifier.height(8.dp))
+                    Row(
+                        Modifier.fillMaxWidth().height(6.dp).clip(MaterialTheme.shapes.extraSmall),
+                        horizontalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        file.deckStats.forEachIndexed { index, count ->
+                            if (count > 0) {
+                                val hue = (index.toFloat() / (file.deckStats.size - 1).coerceAtLeast(1)) * 120f
+                                Box(
+                                    Modifier
+                                        .weight(count.toFloat())
+                                        .fillMaxHeight()
+                                        .background(Color.hsv(hue, 0.6f, 0.75f))
+                                )
+                            }
+                        }
+                    }
+                }
             }
         }
     }
