@@ -16,6 +16,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.FolderOpen
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.*
@@ -27,6 +28,9 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.IntOffset
+import kotlin.math.roundToInt
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -43,7 +47,14 @@ fun FileSelectionScreen(viewModel: VocaViewModel = viewModel()) {
     val recentFiles by viewModel.recentFiles.collectAsState()
 
     val launcher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
-        if (uri != null) viewModel.loadFile(context, uri)
+        if (uri != null) {
+            context.contentResolver.takePersistableUriPermission(
+                uri,
+                android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                android.content.Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+            )
+            viewModel.loadFile(context, uri)
+        }
     }
 
     Scaffold(
@@ -65,10 +76,11 @@ fun FileSelectionScreen(viewModel: VocaViewModel = viewModel()) {
             }
         } else {
             LazyColumn(Modifier.fillMaxSize().padding(padding)) {
-                items(recentFiles) { file ->
-                    ListItem(
-                        headlineContent = { Text(file.name) },
-                        modifier = Modifier.clickable { viewModel.loadFile(context, file.uri) }
+                items(recentFiles, key = { it.uri.toString() }) { file ->
+                    SwipeToRevealDeleteItem(
+                        name = file.name,
+                        onOpen = { viewModel.loadFile(context, file.uri) },
+                        onDelete = { viewModel.removeRecentFile(context, file.uri) }
                     )
                     HorizontalDivider()
                 }
@@ -239,10 +251,10 @@ fun LearningScreen(viewModel: VocaViewModel = viewModel()) {
                         colors = CardDefaults.cardColors(
                             containerColor = when {
                                 rightAlpha > 0f -> MaterialTheme.colorScheme.surface.copy(
-                                    green = (MaterialTheme.colorScheme.surface.green + rightAlpha * 0.15f).coerceAtMost(1f)
+                                    red = (MaterialTheme.colorScheme.surface.red + rightAlpha * 0.15f).coerceAtMost(1f)
                                 )
                                 leftAlpha > 0f -> MaterialTheme.colorScheme.surface.copy(
-                                    red = (MaterialTheme.colorScheme.surface.red + leftAlpha * 0.15f).coerceAtMost(1f)
+                                    green = (MaterialTheme.colorScheme.surface.green + leftAlpha * 0.15f).coerceAtMost(1f)
                                 )
                                 else -> MaterialTheme.colorScheme.surface
                             }
@@ -286,7 +298,7 @@ fun LearningScreen(viewModel: VocaViewModel = viewModel()) {
                 Spacer(Modifier.height(8.dp))
             }
             Text(
-                "Tap to flip · Swipe right = good · Swipe left = again",
+                "Tap to flip · Swipe left = pass · Swipe right = again",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -320,6 +332,77 @@ fun DeckStatsBar(stats: List<Int>, onDeckClick: (Int) -> Unit) {
                 }
             }
         }
+    }
+}
+
+@Composable
+fun SwipeToRevealDeleteItem(name: String, onOpen: () -> Unit, onDelete: () -> Unit) {
+    val deleteButtonWidth = 80.dp
+    val deleteButtonWidthPx = with(LocalDensity.current) { deleteButtonWidth.toPx() }
+    val fullSwipeThreshold = deleteButtonWidthPx * 2.5f
+
+    val offsetX = remember { Animatable(0f) }
+    val scope = rememberCoroutineScope()
+
+    fun snapBack() { scope.launch { offsetX.animateTo(0f, spring(dampingRatio = Spring.DampingRatioMediumBouncy)) } }
+    fun snapReveal() { scope.launch { offsetX.animateTo(-deleteButtonWidthPx, spring(stiffness = Spring.StiffnessMedium)) } }
+    fun dismiss() { scope.launch { offsetX.animateTo(-2000f, tween(220)); onDelete() } }
+
+    Box(Modifier.fillMaxWidth()) {
+        // Delete button — always behind the item
+        Box(
+            Modifier
+                .align(Alignment.CenterEnd)
+                .width(deleteButtonWidth)
+                .fillMaxHeight()
+                .background(MaterialTheme.colorScheme.error)
+                .clickable { dismiss() },
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(Icons.Default.Delete, contentDescription = "Delete", tint = MaterialTheme.colorScheme.onError)
+        }
+
+        // Foreground row
+        ListItem(
+            headlineContent = { Text(name) },
+            modifier = Modifier
+                .offset { IntOffset(offsetX.value.roundToInt(), 0) }
+                .background(MaterialTheme.colorScheme.surface)
+                .pointerInput(name) {
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        var totalDrag = androidx.compose.ui.geometry.Offset.Zero
+                        var isDragging = false
+
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val change = event.changes.find { it.id == down.id } ?: break
+                            val delta = change.positionChange()
+                            totalDrag += delta
+
+                            if (!isDragging && abs(totalDrag.x) > viewConfiguration.touchSlop) {
+                                isDragging = true
+                            }
+                            if (isDragging) {
+                                change.consume()
+                                val newX = (offsetX.value + delta.x).coerceIn(-fullSwipeThreshold * 1.2f, 0f)
+                                scope.launch { offsetX.snapTo(newX) }
+                            }
+                            if (!change.pressed) break
+                        }
+
+                        if (!isDragging) {
+                            if (offsetX.value < 0f) snapBack() else onOpen()
+                        } else {
+                            when {
+                                offsetX.value < -fullSwipeThreshold -> dismiss()
+                                offsetX.value < -deleteButtonWidthPx / 2f -> snapReveal()
+                                else -> snapBack()
+                            }
+                        }
+                    }
+                }
+        )
     }
 }
 

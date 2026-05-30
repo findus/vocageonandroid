@@ -101,6 +101,14 @@ class VocaViewModel : ViewModel() {
         }.sortedBy { it.name }
     }
 
+    fun removeRecentFile(context: Context, uri: Uri) {
+        val prefs = context.getSharedPreferences("voca_prefs", Context.MODE_PRIVATE)
+        val existing = prefs.getStringSet("recent_files_v2", emptySet())?.toMutableSet() ?: mutableSetOf()
+        existing.removeAll { it.startsWith("$uri|") }
+        prefs.edit().putStringSet("recent_files_v2", existing).apply()
+        _recentFiles.value = _recentFiles.value.filter { it.uri != uri }
+    }
+
     fun loadFile(context: Context, uri: Uri) {
         viewModelScope.launch {
             try {
@@ -216,8 +224,10 @@ class VocaViewModel : ViewModel() {
         viewModelScope.launch {
             try {
                 withContext(Dispatchers.IO) {
-                    context.contentResolver.openOutputStream(uri, "wt")?.use {
-                        VocaPersistence.write(it, data)
+                    context.contentResolver.openFileDescriptor(uri, "wt")?.use { pfd ->
+                        java.io.FileOutputStream(pfd.fileDescriptor).use {
+                            VocaPersistence.write(it, data)
+                        }
                     }
                 }
                 closeWithoutSaving()
