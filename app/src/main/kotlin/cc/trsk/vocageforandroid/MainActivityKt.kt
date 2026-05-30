@@ -250,13 +250,13 @@ fun LearningScreen(viewModel: VocaViewModel = viewModel()) {
                         elevation = CardDefaults.cardElevation(defaultElevation = 8.dp),
                         colors = CardDefaults.cardColors(
                             containerColor = when {
-                                rightAlpha > 0f -> MaterialTheme.colorScheme.surface.copy(
-                                    red = (MaterialTheme.colorScheme.surface.red + rightAlpha * 0.15f).coerceAtMost(1f)
+                                rightAlpha > 0f -> MaterialTheme.colorScheme.surfaceContainerLow.copy(
+                                    red = (MaterialTheme.colorScheme.surfaceContainerLow.red + rightAlpha * 0.15f).coerceAtMost(1f)
                                 )
-                                leftAlpha > 0f -> MaterialTheme.colorScheme.surface.copy(
-                                    green = (MaterialTheme.colorScheme.surface.green + leftAlpha * 0.15f).coerceAtMost(1f)
+                                leftAlpha > 0f -> MaterialTheme.colorScheme.surfaceContainerLow.copy(
+                                    green = (MaterialTheme.colorScheme.surfaceContainerLow.green + leftAlpha * 0.15f).coerceAtMost(1f)
                                 )
-                                else -> MaterialTheme.colorScheme.surface
+                                else -> MaterialTheme.colorScheme.surfaceContainerLow
                             }
                         )
                     ) {
@@ -298,7 +298,7 @@ fun LearningScreen(viewModel: VocaViewModel = viewModel()) {
 
             Spacer(Modifier.height(16.dp))
             if (deckStats.isNotEmpty()) {
-                DeckStatsBar(deckStats, onDeckClick = { viewModel.showDeckDetails(it) })
+                DeckStatsBar(deckStats, activeDeck = card?.deck, onDeckClick = { viewModel.showDeckDetails(it) })
                 Spacer(Modifier.height(8.dp))
             }
             Text(
@@ -312,7 +312,7 @@ fun LearningScreen(viewModel: VocaViewModel = viewModel()) {
 }
 
 @Composable
-fun DeckStatsBar(stats: List<Int>, onDeckClick: (Int) -> Unit) {
+fun DeckStatsBar(stats: List<Int>, activeDeck: Int? = null, onDeckClick: (Int) -> Unit) {
     Row(
         Modifier
             .fillMaxWidth()
@@ -321,20 +321,26 @@ fun DeckStatsBar(stats: List<Int>, onDeckClick: (Int) -> Unit) {
         horizontalArrangement = Arrangement.spacedBy(4.dp)
     ) {
         stats.forEachIndexed { index, count ->
+            val isActive = index == activeDeck
             Box(
                 Modifier
                     .weight(1f)
                     .fillMaxHeight()
+                    .background(
+                        color = if (isActive) MaterialTheme.colorScheme.onSurface else Color.Transparent,
+                        shape = MaterialTheme.shapes.extraSmall
+                    )
                     .clickable(enabled = count > 0) { onDeckClick(index) },
                 contentAlignment = Alignment.Center
             ) {
                 Text(
                     "D${index + 1}: $count",
                     fontSize = 10.sp,
-                    color = if (count > 0)
-                        MaterialTheme.colorScheme.onSurface
-                    else
-                        MaterialTheme.colorScheme.onSurface.copy(alpha = 0.3f)
+                    color = when {
+                        isActive -> MaterialTheme.colorScheme.surface
+                        count > 0 -> MaterialTheme.colorScheme.onSurface
+                        else -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.3f)
+                    }
                 )
             }
         }
