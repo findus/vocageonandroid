@@ -4,8 +4,13 @@ import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -17,7 +22,10 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -27,6 +35,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import cc.trsk.vocageforandroid.ui.DeckDetails
 import cc.trsk.vocageforandroid.ui.VocaViewModel
 import kotlinx.coroutines.launch
+import kotlin.math.abs
 
 @Composable
 fun FileSelectionScreen(viewModel: VocaViewModel = viewModel()) {
@@ -77,15 +86,22 @@ fun LearningScreen(viewModel: VocaViewModel = viewModel()) {
     val showSaveDialog by viewModel.showSaveDialog.collectAsState()
     val selectedDeckDetails by viewModel.selectedDeckDetails.collectAsState()
 
-    val rotation = remember { Animatable(0f) }
+    val flipRotation = remember { Animatable(0f) }
+    val offsetX = remember { Animatable(0f) }
+    val offsetY = remember { Animatable(0f) }
     var rotated by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
 
-    fun flip() {
-        scope.launch {
-            rotation.animateTo(if (rotated) 0f else 180f, animationSpec = tween(400))
-            rotated = !rotated
-        }
+    val swipeThreshold = 300f
+    val rightAlpha = (offsetX.value / swipeThreshold).coerceIn(0f, 1f)
+    val leftAlpha = (-offsetX.value / swipeThreshold).coerceIn(0f, 1f)
+    val cardTilt = (offsetX.value / 25f).coerceIn(-20f, 20f)
+
+    fun resetCard() {
+        rotated = false
+        scope.launch { flipRotation.snapTo(0f) }
+        scope.launch { offsetX.snapTo(0f) }
+        scope.launch { offsetY.snapTo(0f) }
     }
 
     if (showSaveDialog) {
@@ -128,43 +144,140 @@ fun LearningScreen(viewModel: VocaViewModel = viewModel()) {
             Modifier.fillMaxSize().padding(padding).padding(16.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            // Deck stats bar
             if (deckStats.isNotEmpty()) {
                 DeckStatsBar(deckStats, onDeckClick = { viewModel.showDeckDetails(it) })
                 Spacer(Modifier.height(16.dp))
             }
 
-            // Card
             card?.let { vocaCard ->
                 val displayFields = if (settings.reverseLanguage) vocaCard.fields.reversed() else vocaCard.fields
 
                 Box(
                     Modifier
                         .weight(1f)
-                        .fillMaxWidth()
-                        .clickable { flip() }
-                        .graphicsLayer { rotationY = rotation.value },
+                        .fillMaxWidth(),
                     contentAlignment = Alignment.Center
                 ) {
-                    if (rotation.value <= 90f) {
-                        // Front
-                        Text(
-                            text = displayFields.getOrElse(0) { "" },
-                            fontSize = 28.sp,
-                            fontWeight = FontWeight.Bold,
-                            textAlign = TextAlign.Center
+                    // Hint labels behind the card
+                    Text(
+                        "AGAIN",
+                        color = Color(0xFFE53935).copy(alpha = leftAlpha),
+                        fontSize = 28.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.align(Alignment.CenterStart)
+                    )
+                    Text(
+                        "GOOD",
+                        color = Color(0xFF43A047).copy(alpha = rightAlpha),
+                        fontSize = 28.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.align(Alignment.CenterEnd)
+                    )
+
+                    // The card itself
+                    Card(
+                        Modifier
+                            .fillMaxWidth()
+                            .fillMaxHeight(0.85f)
+                            .graphicsLayer {
+                                translationX = offsetX.value
+                                translationY = offsetY.value
+                                rotationZ = if (rotated) -cardTilt else cardTilt
+                                rotationY = flipRotation.value
+                            }
+                            .pointerInput(vocaCard) {
+                                awaitEachGesture {
+                                    val down = awaitFirstDown(requireUnconsumed = false)
+                                    var totalDrag = androidx.compose.ui.geometry.Offset.Zero
+                                    var isDragging = false
+
+                                    while (true) {
+                                        val event = awaitPointerEvent()
+                                        val change = event.changes.find { it.id == down.id } ?: break
+                                        val delta = change.positionChange()
+                                        totalDrag += delta
+
+                                        if (!isDragging && (abs(totalDrag.x) > viewConfiguration.touchSlop || abs(totalDrag.y) > viewConfiguration.touchSlop)) {
+                                            isDragging = true
+                                        }
+                                        if (isDragging) {
+                                            change.consume()
+                                            val dx = if (rotated) -delta.x else delta.x
+                                            scope.launch { offsetX.snapTo(offsetX.value + dx) }
+                                            scope.launch { offsetY.snapTo(offsetY.value + delta.y) }
+                                        }
+                                        if (!change.pressed) break
+                                    }
+
+                                    if (!isDragging) {
+                                        // Tap → flip
+                                        scope.launch {
+                                            flipRotation.animateTo(
+                                                if (rotated) 0f else 180f,
+                                                animationSpec = tween(400)
+                                            )
+                                            rotated = !rotated
+                                        }
+                                    } else {
+                                        scope.launch {
+                                            when {
+                                                offsetX.value > swipeThreshold -> {
+                                                    offsetX.animateTo(2000f, tween(250))
+                                                    resetCard()
+                                                    viewModel.promote()
+                                                }
+                                                offsetX.value < -swipeThreshold -> {
+                                                    offsetX.animateTo(-2000f, tween(250))
+                                                    resetCard()
+                                                    viewModel.demote()
+                                                }
+                                                else -> {
+                                                    launch { offsetX.animateTo(0f, spring(dampingRatio = Spring.DampingRatioMediumBouncy)) }
+                                                    launch { offsetY.animateTo(0f, spring(dampingRatio = Spring.DampingRatioMediumBouncy)) }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            },
+                        elevation = CardDefaults.cardElevation(defaultElevation = 8.dp),
+                        colors = CardDefaults.cardColors(
+                            containerColor = when {
+                                rightAlpha > 0f -> MaterialTheme.colorScheme.surface.copy(
+                                    green = (MaterialTheme.colorScheme.surface.green + rightAlpha * 0.15f).coerceAtMost(1f)
+                                )
+                                leftAlpha > 0f -> MaterialTheme.colorScheme.surface.copy(
+                                    red = (MaterialTheme.colorScheme.surface.red + leftAlpha * 0.15f).coerceAtMost(1f)
+                                )
+                                else -> MaterialTheme.colorScheme.surface
+                            }
                         )
-                    } else {
-                        // Back (flip text to be readable)
-                        Box(Modifier.graphicsLayer { rotationY = 180f }) {
-                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                displayFields.drop(1).forEach { field ->
-                                    Text(
-                                        text = field,
-                                        fontSize = 22.sp,
-                                        textAlign = TextAlign.Center,
-                                        modifier = Modifier.padding(4.dp)
-                                    )
+                    ) {
+                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                            if (flipRotation.value <= 90f) {
+                                Text(
+                                    text = displayFields.getOrElse(0) { "" },
+                                    fontSize = 28.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    textAlign = TextAlign.Center,
+                                    modifier = Modifier.padding(24.dp)
+                                )
+                            } else {
+                                Box(Modifier.graphicsLayer { rotationY = 180f }) {
+                                    Column(
+                                        Modifier.padding(24.dp),
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.Center
+                                    ) {
+                                        displayFields.drop(1).forEach { field ->
+                                            Text(
+                                                text = field,
+                                                fontSize = 22.sp,
+                                                textAlign = TextAlign.Center,
+                                                modifier = Modifier.padding(4.dp)
+                                            )
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -172,33 +285,13 @@ fun LearningScreen(viewModel: VocaViewModel = viewModel()) {
                 }
             }
 
-            // Buttons
-            Row(
-                Modifier.fillMaxWidth().padding(vertical = 16.dp),
-                horizontalArrangement = Arrangement.spacedBy(16.dp)
-            ) {
-                Button(
-                    onClick = {
-                        rotated = false
-                        scope.launch { rotation.snapTo(0f) }
-                        viewModel.demote()
-                    },
-                    modifier = Modifier.weight(1f),
-                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
-                ) {
-                    Text("Again")
-                }
-                Button(
-                    onClick = {
-                        rotated = false
-                        scope.launch { rotation.snapTo(0f) }
-                        viewModel.promote()
-                    },
-                    modifier = Modifier.weight(1f)
-                ) {
-                    Text("Good")
-                }
-            }
+            Spacer(Modifier.height(16.dp))
+            Text(
+                "Tap to flip · Swipe right = good · Swipe left = again",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Spacer(Modifier.height(8.dp))
         }
     }
 }
