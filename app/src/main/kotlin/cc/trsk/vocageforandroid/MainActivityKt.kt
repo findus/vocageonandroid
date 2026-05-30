@@ -260,19 +260,21 @@ fun LearningScreen(viewModel: VocaViewModel = viewModel()) {
                             }
                         )
                     ) {
-                        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
                             if (flipRotation.value <= 90f) {
                                 Text(
                                     text = displayFields.getOrElse(0) { "" },
                                     fontSize = 28.sp,
                                     fontWeight = FontWeight.Bold,
                                     textAlign = TextAlign.Center,
-                                    modifier = Modifier.padding(24.dp)
+                                    softWrap = true,
+                                    overflow = androidx.compose.ui.text.style.TextOverflow.Visible,
+                                    modifier = Modifier.fillMaxWidth()
                                 )
                             } else {
-                                Box(Modifier.graphicsLayer { rotationY = 180f }) {
+                                Box(Modifier.graphicsLayer { rotationY = 180f }.fillMaxWidth()) {
                                     Column(
-                                        Modifier.padding(24.dp),
+                                        Modifier.fillMaxWidth(),
                                         horizontalAlignment = Alignment.CenterHorizontally,
                                         verticalArrangement = Arrangement.Center
                                     ) {
@@ -281,7 +283,9 @@ fun LearningScreen(viewModel: VocaViewModel = viewModel()) {
                                                 text = field,
                                                 fontSize = 22.sp,
                                                 textAlign = TextAlign.Center,
-                                                modifier = Modifier.padding(4.dp)
+                                                softWrap = true,
+                                                overflow = androidx.compose.ui.text.style.TextOverflow.Visible,
+                                                modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)
                                             )
                                         }
                                     }
@@ -309,27 +313,29 @@ fun LearningScreen(viewModel: VocaViewModel = viewModel()) {
 
 @Composable
 fun DeckStatsBar(stats: List<Int>, onDeckClick: (Int) -> Unit) {
-    val total = stats.sum().takeIf { it > 0 } ?: 1
     Row(
-        Modifier.fillMaxWidth().height(24.dp),
-        horizontalArrangement = Arrangement.spacedBy(2.dp)
+        Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 20.dp)
+            .height(24.dp),
+        horizontalArrangement = Arrangement.spacedBy(4.dp)
     ) {
         stats.forEachIndexed { index, count ->
-            if (count > 0) {
-                val fraction = count.toFloat() / total
-                Box(
-                    Modifier
-                        .weight(fraction)
-                        .fillMaxHeight()
-                        .clickable { onDeckClick(index) },
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        "D${index + 1}: $count",
-                        fontSize = 10.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
+            Box(
+                Modifier
+                    .weight(1f)
+                    .fillMaxHeight()
+                    .clickable(enabled = count > 0) { onDeckClick(index) },
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    "D${index + 1}: $count",
+                    fontSize = 10.sp,
+                    color = if (count > 0)
+                        MaterialTheme.colorScheme.onSurface
+                    else
+                        MaterialTheme.colorScheme.onSurface.copy(alpha = 0.3f)
+                )
             }
         }
     }
