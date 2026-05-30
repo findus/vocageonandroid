@@ -141,14 +141,9 @@ fun LearningScreen(viewModel: VocaViewModel = viewModel()) {
         }
     ) { padding ->
         Column(
-            Modifier.fillMaxSize().padding(padding).padding(16.dp),
+            Modifier.fillMaxSize().padding(padding).padding(horizontal = 32.dp, vertical = 24.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            if (deckStats.isNotEmpty()) {
-                DeckStatsBar(deckStats, onDeckClick = { viewModel.showDeckDetails(it) })
-                Spacer(Modifier.height(16.dp))
-            }
-
             card?.let { vocaCard ->
                 val displayFields = if (settings.reverseLanguage) vocaCard.fields.reversed() else vocaCard.fields
 
@@ -160,15 +155,15 @@ fun LearningScreen(viewModel: VocaViewModel = viewModel()) {
                 ) {
                     // Hint labels behind the card
                     Text(
-                        "AGAIN",
-                        color = Color(0xFFE53935).copy(alpha = leftAlpha),
+                        "PASS",
+                        color = Color(0xFF43A047).copy(alpha = leftAlpha),
                         fontSize = 28.sp,
                         fontWeight = FontWeight.Bold,
                         modifier = Modifier.align(Alignment.CenterStart)
                     )
                     Text(
-                        "GOOD",
-                        color = Color(0xFF43A047).copy(alpha = rightAlpha),
+                        "AGAIN",
+                        color = Color(0xFFE53935).copy(alpha = rightAlpha),
                         fontSize = 28.sp,
                         fontWeight = FontWeight.Bold,
                         modifier = Modifier.align(Alignment.CenterEnd)
@@ -178,7 +173,7 @@ fun LearningScreen(viewModel: VocaViewModel = viewModel()) {
                     Card(
                         Modifier
                             .fillMaxWidth()
-                            .fillMaxHeight(0.85f)
+                            .aspectRatio(3f / 2f)
                             .graphicsLayer {
                                 translationX = offsetX.value
                                 translationY = offsetY.value
@@ -224,12 +219,12 @@ fun LearningScreen(viewModel: VocaViewModel = viewModel()) {
                                                 offsetX.value > swipeThreshold -> {
                                                     offsetX.animateTo(2000f, tween(250))
                                                     resetCard()
-                                                    viewModel.promote()
+                                                    viewModel.demote()
                                                 }
                                                 offsetX.value < -swipeThreshold -> {
                                                     offsetX.animateTo(-2000f, tween(250))
                                                     resetCard()
-                                                    viewModel.demote()
+                                                    viewModel.promote()
                                                 }
                                                 else -> {
                                                     launch { offsetX.animateTo(0f, spring(dampingRatio = Spring.DampingRatioMediumBouncy)) }
@@ -286,6 +281,10 @@ fun LearningScreen(viewModel: VocaViewModel = viewModel()) {
             }
 
             Spacer(Modifier.height(16.dp))
+            if (deckStats.isNotEmpty()) {
+                DeckStatsBar(deckStats, onDeckClick = { viewModel.showDeckDetails(it) })
+                Spacer(Modifier.height(8.dp))
+            }
             Text(
                 "Tap to flip · Swipe right = good · Swipe left = again",
                 style = MaterialTheme.typography.bodySmall,
@@ -313,15 +312,11 @@ fun DeckStatsBar(stats: List<Int>, onDeckClick: (Int) -> Unit) {
                         .clickable { onDeckClick(index) },
                     contentAlignment = Alignment.Center
                 ) {
-                    Surface(
-                        Modifier.fillMaxSize(),
-                        color = MaterialTheme.colorScheme.primaryContainer,
-                        shape = MaterialTheme.shapes.small
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Text("$count", fontSize = 10.sp)
-                        }
-                    }
+                    Text(
+                        "D${index + 1}: $count",
+                        fontSize = 10.sp,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
                 }
             }
         }
