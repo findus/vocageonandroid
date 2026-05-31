@@ -114,7 +114,12 @@ class VocaViewModel : ViewModel() {
     }
 
     private fun computeStats(data: VocaData): List<Int> {
-        val numDecks = if (data.session.decks.isNotEmpty()) data.session.decks.size else 11
+        val numDecks = if (data.session.decks.isNotEmpty()) {
+            data.session.decks.size
+        } else {
+            val maxDeckUsed = data.cards.maxOfOrNull { it.deck } ?: 0
+            maxOf(maxDeckUsed + 1, 6) // 6 = default Leitner deck count
+        }
         val stats = MutableList(numDecks) { 0 }
         data.cards.forEach { card -> if (card.deck in 0 until numDecks) stats[card.deck]++ }
         return stats
