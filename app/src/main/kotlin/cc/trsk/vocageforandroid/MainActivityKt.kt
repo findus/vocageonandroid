@@ -1,6 +1,7 @@
 package cc.trsk.vocageforandroid
 
 import android.net.Uri
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.Animatable
@@ -97,10 +98,17 @@ fun FileSelectionScreen(viewModel: VocaViewModel = viewModel()) {
 fun LearningScreen(viewModel: VocaViewModel = viewModel()) {
     val context = LocalContext.current
     val card by viewModel.currentCard.collectAsState()
+    val session by viewModel.currentSession.collectAsState()
     val settings by viewModel.settings.collectAsState()
     val deckStats by viewModel.deckStats.collectAsState()
     val showSaveDialog by viewModel.showSaveDialog.collectAsState()
     val selectedDeckDetails by viewModel.selectedDeckDetails.collectAsState()
+
+    LaunchedEffect(Unit) {
+        viewModel.message.collect { msg ->
+            Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+        }
+    }
 
     val flipRotation = remember { Animatable(0f) }
     val offsetX = remember { Animatable(0f) }
@@ -111,6 +119,8 @@ fun LearningScreen(viewModel: VocaViewModel = viewModel()) {
     val swipeThreshold = 300f
     val rightAlpha = (offsetX.value / swipeThreshold).coerceIn(0f, 1f)
     val leftAlpha = (-offsetX.value / swipeThreshold).coerceIn(0f, 1f)
+    val downAlpha = if (offsetY.value > 0 && abs(offsetY.value) > abs(offsetX.value))
+        (offsetY.value / swipeThreshold).coerceIn(0f, 1f) else 0f
     val cardTilt = (offsetX.value / 25f).coerceIn(-20f, 20f)
 
     fun resetCard() {
@@ -134,9 +144,7 @@ fun LearningScreen(viewModel: VocaViewModel = viewModel()) {
         )
     }
 
-    selectedDeckDetails?.let { details ->
-        DeckDetailsDialog(details, viewModel)
-    }
+    selectedDeckDetails?.let { details -> DeckDetailsDialog(details, viewModel) }
 
     Scaffold(
         topBar = {
@@ -161,31 +169,44 @@ fun LearningScreen(viewModel: VocaViewModel = viewModel()) {
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             card?.let { vocaCard ->
-                val displayFields = if (settings.reverseLanguage) vocaCard.fields.reversed() else vocaCard.fields
+                // Resolve display columns from session showColumns
+                val showCols = session?.showColumns?.takeIf { it.size >= 2 }
+                val delimiter = session?.listDelimiter
+
+                fun fieldLines(colIndex: Int): List<String> {
+                    val field = vocaCard.fields.getOrElse(colIndex) { "" }
+                    return if (!delimiter.isNullOrEmpty() && field.contains(delimiter))
+                        field.split(delimiter).map { it.trim() }.filter { it.isNotEmpty() }
+                    else listOf(field)
+                }
+
+                val frontIndices = if (settings.reverseLanguage)
+                    showCols?.getOrNull(1) ?: (1 until vocaCard.fields.size).toList()
+                else
+                    showCols?.getOrNull(0) ?: listOf(0)
+
+                val backIndices = if (settings.reverseLanguage)
+                    showCols?.getOrNull(0) ?: listOf(0)
+                else
+                    showCols?.getOrNull(1) ?: (1 until vocaCard.fields.size).toList()
+
+                val frontLines = frontIndices.flatMap { fieldLines(it) }
+                val backLines = backIndices.flatMap { fieldLines(it) }
 
                 Box(
-                    Modifier
-                        .weight(1f)
-                        .fillMaxWidth(),
+                    Modifier.weight(1f).fillMaxWidth(),
                     contentAlignment = Alignment.Center
                 ) {
-                    // Hint labels behind the card
-                    Text(
-                        "PASS",
-                        color = Color(0xFF43A047).copy(alpha = leftAlpha),
-                        fontSize = 28.sp,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier.align(Alignment.CenterStart)
-                    )
-                    Text(
-                        "AGAIN",
-                        color = Color(0xFFE53935).copy(alpha = rightAlpha),
-                        fontSize = 28.sp,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier.align(Alignment.CenterEnd)
-                    )
+                    Text("KEEP", color = Color(0xFFFFA000).copy(alpha = leftAlpha),
+                        fontSize = 28.sp, fontWeight = FontWeight.Bold,
+                        modifier = Modifier.align(Alignment.CenterStart))
+                    Text("PASS", color = Color(0xFF43A047).copy(alpha = rightAlpha),
+                        fontSize = 28.sp, fontWeight = FontWeight.Bold,
+                        modifier = Modifier.align(Alignment.CenterEnd))
+                    Text("DEMOTE", color = Color(0xFFE53935).copy(alpha = downAlpha),
+                        fontSize = 28.sp, fontWeight = FontWeight.Bold,
+                        modifier = Modifier.align(Alignment.BottomCenter))
 
-                    // The card itself
                     Card(
                         Modifier
                             .fillMaxWidth()
@@ -207,40 +228,40 @@ fun LearningScreen(viewModel: VocaViewModel = viewModel()) {
                                         val change = event.changes.find { it.id == down.id } ?: break
                                         val delta = change.positionChange()
                                         totalDrag += delta
-
-                                        if (!isDragging && (abs(totalDrag.x) > viewConfiguration.touchSlop || abs(totalDrag.y) > viewConfiguration.touchSlop)) {
+                                        if (!isDragging && (abs(totalDrag.x) > viewConfiguration.touchSlop || abs(totalDrag.y) > viewConfiguration.touchSlop))
                                             isDragging = true
-                                        }
                                         if (isDragging) {
                                             change.consume()
                                             val dx = if (rotated) -delta.x else delta.x
                                             scope.launch { offsetX.snapTo(offsetX.value + dx) }
-                                            scope.launch { offsetY.snapTo(offsetY.value + delta.y) }
+                                            scope.launch { offsetY.snapTo((offsetY.value + delta.y).coerceAtLeast(0f)) }
                                         }
                                         if (!change.pressed) break
                                     }
 
                                     if (!isDragging) {
-                                        // Tap → flip
                                         scope.launch {
-                                            flipRotation.animateTo(
-                                                if (rotated) 0f else 180f,
-                                                animationSpec = tween(400)
-                                            )
+                                            flipRotation.animateTo(if (rotated) 0f else 180f, tween(400))
                                             rotated = !rotated
                                         }
                                     } else {
+                                        val isDownSwipe = offsetY.value > swipeThreshold && abs(offsetY.value) > abs(offsetX.value)
                                         scope.launch {
                                             when {
+                                                isDownSwipe -> {
+                                                    if (rotated) launch { flipRotation.animateTo(0f, tween(250)) }
+                                                    offsetY.animateTo(2000f, tween(300))
+                                                    resetCard(); viewModel.demote()
+                                                }
                                                 offsetX.value > swipeThreshold -> {
-                                                    offsetX.animateTo(2000f, tween(250))
-                                                    resetCard()
-                                                    viewModel.demote()
+                                                    if (rotated) launch { flipRotation.animateTo(0f, tween(250)) }
+                                                    offsetX.animateTo(2000f, tween(300))
+                                                    resetCard(); viewModel.promote()
                                                 }
                                                 offsetX.value < -swipeThreshold -> {
-                                                    offsetX.animateTo(-2000f, tween(250))
-                                                    resetCard()
-                                                    viewModel.promote()
+                                                    if (rotated) launch { flipRotation.animateTo(0f, tween(250)) }
+                                                    offsetX.animateTo(-2000f, tween(300))
+                                                    resetCard(); viewModel.keepOnDeck()
                                                 }
                                                 else -> {
                                                     launch { offsetX.animateTo(0f, spring(dampingRatio = Spring.DampingRatioMediumBouncy)) }
@@ -253,44 +274,35 @@ fun LearningScreen(viewModel: VocaViewModel = viewModel()) {
                             },
                         elevation = CardDefaults.cardElevation(defaultElevation = 8.dp),
                         colors = CardDefaults.cardColors(
-                            containerColor = when {
-                                rightAlpha > 0f -> MaterialTheme.colorScheme.surfaceContainerLow.copy(
-                                    red = (MaterialTheme.colorScheme.surfaceContainerLow.red + rightAlpha * 0.15f).coerceAtMost(1f)
-                                )
-                                leftAlpha > 0f -> MaterialTheme.colorScheme.surfaceContainerLow.copy(
-                                    green = (MaterialTheme.colorScheme.surfaceContainerLow.green + leftAlpha * 0.15f).coerceAtMost(1f)
-                                )
-                                else -> MaterialTheme.colorScheme.surfaceContainerLow
+                            containerColor = with(MaterialTheme.colorScheme.surfaceContainerLow) {
+                                when {
+                                    downAlpha > 0f -> copy(red = (red + downAlpha * 0.15f).coerceAtMost(1f))
+                                    rightAlpha > 0f -> copy(green = (green + rightAlpha * 0.15f).coerceAtMost(1f))
+                                    leftAlpha > 0f -> copy(
+                                        red = (red + leftAlpha * 0.10f).coerceAtMost(1f),
+                                        green = (green + leftAlpha * 0.06f).coerceAtMost(1f)
+                                    )
+                                    else -> this
+                                }
                             }
                         )
                     ) {
                         Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
                             if (flipRotation.value <= 90f) {
-                                Text(
-                                    text = displayFields.getOrElse(0) { "" },
-                                    fontSize = 28.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    textAlign = TextAlign.Center,
-                                    softWrap = true,
-                                    overflow = androidx.compose.ui.text.style.TextOverflow.Visible,
-                                    modifier = Modifier.fillMaxWidth()
-                                )
+                                Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+                                    frontLines.forEach { line ->
+                                        Text(line, fontSize = 28.sp, fontWeight = FontWeight.Bold,
+                                            textAlign = TextAlign.Center, softWrap = true,
+                                            modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp))
+                                    }
+                                }
                             } else {
                                 Box(Modifier.graphicsLayer { rotationY = 180f }.fillMaxWidth()) {
-                                    Column(
-                                        Modifier.fillMaxWidth(),
-                                        horizontalAlignment = Alignment.CenterHorizontally,
-                                        verticalArrangement = Arrangement.Center
-                                    ) {
-                                        displayFields.drop(1).forEach { field ->
-                                            Text(
-                                                text = field,
-                                                fontSize = 22.sp,
-                                                textAlign = TextAlign.Center,
+                                    Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+                                        backLines.forEach { line ->
+                                            Text(line, fontSize = 22.sp, textAlign = TextAlign.Center,
                                                 softWrap = true,
-                                                overflow = androidx.compose.ui.text.style.TextOverflow.Visible,
-                                                modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)
-                                            )
+                                                modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp))
                                         }
                                     }
                                 }
@@ -306,7 +318,7 @@ fun LearningScreen(viewModel: VocaViewModel = viewModel()) {
                 Spacer(Modifier.height(8.dp))
             }
             Text(
-                "Tap to flip · Swipe left = pass · Swipe right = again",
+                "Tap to flip · ← keep · → pass · ↓ demote",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -563,6 +575,14 @@ fun SettingsScreen(viewModel: VocaViewModel = viewModel()) {
                 supportingContent = { Text("Go through cards in order instead of randomly") },
                 trailingContent = {
                     Switch(checked = settings.orderedMode, onCheckedChange = { viewModel.toggleOrderedMode() })
+                }
+            )
+            HorizontalDivider()
+            ListItem(
+                headlineContent = { Text("Seen only") },
+                supportingContent = { Text("Only show cards that have been presented at least once") },
+                trailingContent = {
+                    Switch(checked = settings.seenOnly, onCheckedChange = { viewModel.toggleSeenOnly() })
                 }
             )
         }

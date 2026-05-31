@@ -8,9 +8,13 @@ import androidx.lifecycle.viewModelScope
 import cc.trsk.vocageforandroid.data.VocaCard
 import cc.trsk.vocageforandroid.data.VocaData
 import cc.trsk.vocageforandroid.data.VocaPersistence
+import cc.trsk.vocageforandroid.data.VocaSession
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -25,7 +29,8 @@ sealed class VocaUiState {
 data class VocaSettings(
     val reverseLanguage: Boolean = false,
     val dueOnly: Boolean = true,
-    val orderedMode: Boolean = false
+    val orderedMode: Boolean = false,
+    val seenOnly: Boolean = false
 )
 
 data class DeckDetails(val deckIndex: Int, val cards: List<VocaCard>)
@@ -45,6 +50,9 @@ class VocaViewModel : ViewModel() {
     private val _currentCard = MutableStateFlow<VocaCard?>(null)
     val currentCard: StateFlow<VocaCard?> = _currentCard.asStateFlow()
 
+    private val _currentSession = MutableStateFlow<VocaSession?>(null)
+    val currentSession: StateFlow<VocaSession?> = _currentSession.asStateFlow()
+
     private val _deckStats = MutableStateFlow<List<Int>>(emptyList())
     val deckStats: StateFlow<List<Int>> = _deckStats.asStateFlow()
 
@@ -53,6 +61,9 @@ class VocaViewModel : ViewModel() {
 
     private val _selectedDeckDetails = MutableStateFlow<DeckDetails?>(null)
     val selectedDeckDetails: StateFlow<DeckDetails?> = _selectedDeckDetails.asStateFlow()
+
+    private val _message = MutableSharedFlow<String>(extraBufferCapacity = 1)
+    val message: SharedFlow<String> = _message.asSharedFlow()
 
     private var currentData: VocaData? = null
     private var currentUri: Uri? = null
@@ -75,18 +86,14 @@ class VocaViewModel : ViewModel() {
 
         _recentFiles.value = newUris.map { it.toRecentFile() }.sortedWith(Comparator { a, b -> NATURAL_ORDER.compare(a.name, b.name) })
 
-        // Backfill stats for entries that don't have them yet
         viewModelScope.launch {
             val missing = _recentFiles.value.filter { it.deckStats.isEmpty() }
             for (file in missing) {
                 try {
                     val stats = withContext(Dispatchers.IO) {
                         context.contentResolver.openInputStream(file.uri)?.use { stream ->
-                            val data = cc.trsk.vocageforandroid.data.VocaPersistence.read(stream)
-                            val numDecks = if (data.session.decks.isNotEmpty()) data.session.decks.size else 11
-                            val s = MutableList(numDecks) { 0 }
-                            data.cards.forEach { card -> if (card.deck in 0 until numDecks) s[card.deck]++ }
-                            s.toList()
+                            val data = VocaPersistence.read(stream)
+                            computeStats(data)
                         }
                     } ?: continue
 
@@ -104,6 +111,13 @@ class VocaViewModel : ViewModel() {
                 } catch (_: Exception) { }
             }
         }
+    }
+
+    private fun computeStats(data: VocaData): List<Int> {
+        val numDecks = if (data.session.decks.isNotEmpty()) data.session.decks.size else 11
+        val stats = MutableList(numDecks) { 0 }
+        data.cards.forEach { card -> if (card.deck in 0 until numDecks) stats[card.deck]++ }
+        return stats
     }
 
     private suspend fun getFileName(context: Context, uri: Uri): String = withContext(Dispatchers.IO) {
@@ -137,15 +151,10 @@ class VocaViewModel : ViewModel() {
     fun registerFile(context: Context, uri: Uri) {
         viewModelScope.launch {
             try {
-                val stats = withContext(Dispatchers.IO) {
-                    context.contentResolver.openInputStream(uri)?.use { stream ->
-                        val data = cc.trsk.vocageforandroid.data.VocaPersistence.read(stream)
-                        val numDecks = if (data.session.decks.isNotEmpty()) data.session.decks.size else 11
-                        val s = MutableList(numDecks) { 0 }
-                        data.cards.forEach { card -> if (card.deck in 0 until numDecks) s[card.deck]++ }
-                        s.toList()
-                    }
+                val data = withContext(Dispatchers.IO) {
+                    context.contentResolver.openInputStream(uri)?.use { VocaPersistence.read(it) }
                 } ?: return@launch
+                val stats = computeStats(data)
                 val name = withContext(Dispatchers.IO) { getFileName(context, uri) }
                 withContext(Dispatchers.IO) {
                     val prefs = context.getSharedPreferences("voca_prefs", Context.MODE_PRIVATE)
@@ -169,6 +178,7 @@ class VocaViewModel : ViewModel() {
                 } ?: return@launch
                 currentData = data
                 currentUri = uri
+                _currentSession.value = data.session
                 updateStats()
                 addRecentFile(context, uri)
                 startSession(context)
@@ -180,13 +190,7 @@ class VocaViewModel : ViewModel() {
 
     private fun updateStats() {
         val data = currentData ?: return
-        val numDecks = if (data.session.decks.isNotEmpty()) data.session.decks.size else 11
-        val stats = MutableList(numDecks) { 0 }
-        for (card in data.cards) {
-            val deck = card.deck
-            if (deck in 0 until numDecks) stats[deck]++
-        }
-        _deckStats.value = stats
+        _deckStats.value = computeStats(data)
     }
 
     private fun startSession(context: Context) {
@@ -204,13 +208,14 @@ class VocaViewModel : ViewModel() {
         val settings = _settings.value
 
         val eligible = data.cards.mapIndexedNotNull { index, card ->
-            if (settings.dueOnly && card.due != null && card.due!!.isAfter(now)) null else index
+            val dueOk = !settings.dueOnly || card.due == null || !card.due!!.isAfter(now)
+            val seenOk = !settings.seenOnly || card.due != null
+            if (dueOk && seenOk) index else null
         }
         if (eligible.isEmpty()) return false
 
         val nextIndex = if (settings.orderedMode) {
-            val after = eligible.firstOrNull { it > currentCardIndex }
-            after ?: eligible.first()
+            eligible.firstOrNull { it > currentCardIndex } ?: eligible.first()
         } else {
             eligible.random()
         }
@@ -219,26 +224,47 @@ class VocaViewModel : ViewModel() {
         return true
     }
 
+    private fun afterAction() {
+        updateStats()
+        if (!pickNextCard()) {
+            _message.tryEmit("All done! No more cards due.")
+            _uiState.value = VocaUiState.FileSelection
+        }
+    }
+
+    // Swipe right: move to next higher deck
     fun promote() {
         val data = currentData ?: return
         val card = data.cards.getOrNull(currentCardIndex) ?: return
         val session = data.session
-        val maxDeck = if (session.decks.isNotEmpty()) session.decks.size - 1 else 10
+        val maxDeck = if (session.decks.isNotEmpty()) session.decks.size - 1 else 5
         val nextDeck = (card.deck + 1).coerceAtMost(maxDeck)
-        val interval = session.intervals.getOrNull(nextDeck) ?: (nextDeck * 24L * 60L)
         card.deck = nextDeck
-        card.due = LocalDateTime.now().plusMinutes(interval)
-        updateStats()
-        if (!pickNextCard()) _uiState.value = VocaUiState.FileSelection
+        card.due = LocalDateTime.now().plusMinutes(sessionInterval(session, nextDeck))
+        afterAction()
     }
 
+    // Swipe left: stay on same deck, reset due interval
+    fun keepOnDeck() {
+        val data = currentData ?: return
+        val card = data.cards.getOrNull(currentCardIndex) ?: return
+        card.due = LocalDateTime.now().plusMinutes(sessionInterval(data.session, card.deck))
+        afterAction()
+    }
+
+    // Swipe down: move to lower deck (respects returntofirst)
     fun demote() {
         val data = currentData ?: return
         val card = data.cards.getOrNull(currentCardIndex) ?: return
-        card.due = LocalDateTime.now()
-        updateStats()
-        if (!pickNextCard()) _uiState.value = VocaUiState.FileSelection
+        val session = data.session
+        val targetDeck = if (session.returnToFirst || card.deck == 0) 0 else card.deck - 1
+        card.deck = targetDeck
+        card.due = LocalDateTime.now().plusMinutes(sessionInterval(session, targetDeck))
+        afterAction()
     }
+
+    private fun sessionInterval(session: VocaSession, deck: Int): Long =
+        session.intervals.getOrNull(deck) ?: defaultInterval(deck)
 
     fun toggleLanguageOrder() {
         _settings.value = _settings.value.copy(reverseLanguage = !_settings.value.reverseLanguage)
@@ -251,6 +277,11 @@ class VocaViewModel : ViewModel() {
 
     fun toggleOrderedMode() {
         _settings.value = _settings.value.copy(orderedMode = !_settings.value.orderedMode)
+    }
+
+    fun toggleSeenOnly() {
+        _settings.value = _settings.value.copy(seenOnly = !_settings.value.seenOnly)
+        pickNextCard()
     }
 
     fun openSettings() { _uiState.value = VocaUiState.Settings }
@@ -266,6 +297,7 @@ class VocaViewModel : ViewModel() {
         _showSaveDialog.value = false
         _uiState.value = VocaUiState.FileSelection
         _currentCard.value = null
+        _currentSession.value = null
         currentData = null
         currentUri = null
     }
@@ -297,6 +329,16 @@ class VocaViewModel : ViewModel() {
     }
 
     fun dismissDeckDetails() { _selectedDeckDetails.value = null }
+}
+
+// Default Leitner intervals in minutes (matches original vocage)
+private fun defaultInterval(deck: Int): Long = when (deck) {
+    0 -> 0L
+    1 -> 1440L
+    2 -> 10080L
+    3 -> 43200L
+    4 -> 129600L
+    else -> 518400L
 }
 
 private val NATURAL_ORDER = Comparator<String> { a, b ->
