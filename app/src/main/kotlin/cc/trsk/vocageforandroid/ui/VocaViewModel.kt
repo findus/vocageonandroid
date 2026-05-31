@@ -56,6 +56,9 @@ class VocaViewModel : ViewModel() {
     private val _deckStats = MutableStateFlow<List<Int>>(emptyList())
     val deckStats: StateFlow<List<Int>> = _deckStats.asStateFlow()
 
+    private val _dueCount = MutableStateFlow(0)
+    val dueCount: StateFlow<Int> = _dueCount.asStateFlow()
+
     private val _showSaveDialog = MutableStateFlow(false)
     val showSaveDialog: StateFlow<Boolean> = _showSaveDialog.asStateFlow()
 
@@ -196,6 +199,8 @@ class VocaViewModel : ViewModel() {
     private fun updateStats() {
         val data = currentData ?: return
         _deckStats.value = computeStats(data)
+        val now = LocalDateTime.now()
+        _dueCount.value = data.cards.count { it.due == null || !it.due!!.isAfter(now) }
     }
 
     private fun startSession(context: Context) {
@@ -229,16 +234,35 @@ class VocaViewModel : ViewModel() {
         return true
     }
 
-    private fun afterAction() {
+    private fun afterAction(context: Context) {
         updateStats()
         if (!pickNextCard()) {
-            _message.tryEmit("All done! No more cards due.")
-            _uiState.value = VocaUiState.FileSelection
+            val data = currentData
+            val uri = currentUri
+            if (data != null && uri != null) {
+                viewModelScope.launch {
+                    try {
+                        withContext(Dispatchers.IO) {
+                            context.contentResolver.openFileDescriptor(uri, "wt")?.use { pfd ->
+                                java.io.FileOutputStream(pfd.fileDescriptor).use {
+                                    VocaPersistence.write(it, data)
+                                }
+                            }
+                        }
+                        addRecentFile(context, uri)
+                    } catch (_: Exception) { }
+                    _message.emit("All done! Progress saved.")
+                    closeWithoutSaving()
+                }
+            } else {
+                _message.tryEmit("All done!")
+                _uiState.value = VocaUiState.FileSelection
+            }
         }
     }
 
     // Swipe right: move to next higher deck
-    fun promote() {
+    fun promote(context: Context) {
         val data = currentData ?: return
         val card = data.cards.getOrNull(currentCardIndex) ?: return
         val session = data.session
@@ -246,26 +270,26 @@ class VocaViewModel : ViewModel() {
         val nextDeck = (card.deck + 1).coerceAtMost(maxDeck)
         card.deck = nextDeck
         card.due = LocalDateTime.now().plusMinutes(sessionInterval(session, nextDeck))
-        afterAction()
+        afterAction(context)
     }
 
     // Swipe left: stay on same deck, reset due interval
-    fun keepOnDeck() {
+    fun keepOnDeck(context: Context) {
         val data = currentData ?: return
         val card = data.cards.getOrNull(currentCardIndex) ?: return
         card.due = LocalDateTime.now().plusMinutes(sessionInterval(data.session, card.deck))
-        afterAction()
+        afterAction(context)
     }
 
     // Swipe down: move to lower deck (respects returntofirst)
-    fun demote() {
+    fun demote(context: Context) {
         val data = currentData ?: return
         val card = data.cards.getOrNull(currentCardIndex) ?: return
         val session = data.session
         val targetDeck = if (session.returnToFirst || card.deck == 0) 0 else card.deck - 1
         card.deck = targetDeck
         card.due = LocalDateTime.now().plusMinutes(sessionInterval(session, targetDeck))
-        afterAction()
+        afterAction(context)
     }
 
     private fun sessionInterval(session: VocaSession, deck: Int): Long =
@@ -277,6 +301,7 @@ class VocaViewModel : ViewModel() {
 
     fun toggleDueOnly() {
         _settings.value = _settings.value.copy(dueOnly = !_settings.value.dueOnly)
+        updateStats()
         pickNextCard()
     }
 

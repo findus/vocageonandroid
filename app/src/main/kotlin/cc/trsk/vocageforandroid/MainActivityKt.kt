@@ -101,6 +101,7 @@ fun LearningScreen(viewModel: VocaViewModel = viewModel()) {
     val session by viewModel.currentSession.collectAsState()
     val settings by viewModel.settings.collectAsState()
     val deckStats by viewModel.deckStats.collectAsState()
+    val dueCount by viewModel.dueCount.collectAsState()
     val showSaveDialog by viewModel.showSaveDialog.collectAsState()
     val selectedDeckDetails by viewModel.selectedDeckDetails.collectAsState()
 
@@ -251,17 +252,17 @@ fun LearningScreen(viewModel: VocaViewModel = viewModel()) {
                                                 isDownSwipe -> {
                                                     if (rotated) launch { flipRotation.animateTo(0f, tween(250)) }
                                                     offsetY.animateTo(2000f, tween(300))
-                                                    resetCard(); viewModel.demote()
+                                                    resetCard(); viewModel.demote(context)
                                                 }
                                                 offsetX.value > swipeThreshold -> {
                                                     if (rotated) launch { flipRotation.animateTo(0f, tween(250)) }
                                                     offsetX.animateTo(2000f, tween(300))
-                                                    resetCard(); viewModel.promote()
+                                                    resetCard(); viewModel.promote(context)
                                                 }
                                                 offsetX.value < -swipeThreshold -> {
                                                     if (rotated) launch { flipRotation.animateTo(0f, tween(250)) }
                                                     offsetX.animateTo(-2000f, tween(300))
-                                                    resetCard(); viewModel.keepOnDeck()
+                                                    resetCard(); viewModel.keepOnDeck(context)
                                                 }
                                                 else -> {
                                                     launch { offsetX.animateTo(0f, spring(dampingRatio = Spring.DampingRatioMediumBouncy)) }
@@ -313,6 +314,14 @@ fun LearningScreen(viewModel: VocaViewModel = viewModel()) {
             }
 
             Spacer(Modifier.height(16.dp))
+            Text(
+                if (settings.dueOnly) "$dueCount cards due" else "∞ Endless mode",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.fillMaxWidth()
+            )
+            Spacer(Modifier.height(8.dp))
             if (deckStats.isNotEmpty()) {
                 DeckStatsBar(deckStats, activeDeck = card?.deck, onDeckClick = { viewModel.showDeckDetails(it) })
                 Spacer(Modifier.height(8.dp))
