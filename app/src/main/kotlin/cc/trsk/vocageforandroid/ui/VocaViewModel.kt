@@ -35,7 +35,13 @@ data class VocaSettings(
 
 data class DeckDetails(val deckIndex: Int, val cards: List<VocaCard>)
 
-data class RecentFile(val uri: Uri, val name: String, val deckStats: List<Int> = emptyList())
+data class RecentFile(
+    val uri: Uri,
+    val name: String,
+    val deckStats: List<Int> = emptyList(),
+    val dueCount: Int = 0,
+    val nextDueEpochSeconds: Long? = null
+)
 
 class VocaViewModel : ViewModel() {
     private val _uiState = MutableStateFlow<VocaUiState>(VocaUiState.FileSelection)
@@ -90,13 +96,14 @@ class VocaViewModel : ViewModel() {
         _recentFiles.value = newUris.map { it.toRecentFile() }.sortedWith(Comparator { a, b -> NATURAL_ORDER.compare(a.name, b.name) })
 
         viewModelScope.launch {
-            val missing = _recentFiles.value.filter { it.deckStats.isEmpty() }
+            val missing = _recentFiles.value
             for (file in missing) {
                 try {
-                    val stats = withContext(Dispatchers.IO) {
+                    val (stats, dueCount, nextDue) = withContext(Dispatchers.IO) {
                         context.contentResolver.openInputStream(file.uri)?.use { stream ->
                             val data = VocaPersistence.read(stream)
-                            computeStats(data)
+                            val (dc, nd) = computeDueInfo(data)
+                            Triple(computeStats(data), dc, nd)
                         }
                     } ?: continue
 
@@ -104,12 +111,12 @@ class VocaViewModel : ViewModel() {
                         val p = context.getSharedPreferences("voca_prefs", Context.MODE_PRIVATE)
                         val existing = p.getStringSet("recent_files_v2", emptySet())?.toMutableSet() ?: mutableSetOf()
                         existing.removeAll { it.startsWith("${file.uri}|") }
-                        existing.add("${file.uri}|${file.name}|${stats.joinToString(",")}")
+                        existing.add("${file.uri}|${file.name}|${stats.joinToString(",")}|${dueCount}|${nextDue ?: ""}")
                         p.edit().putStringSet("recent_files_v2", existing).commit()
                     }
 
                     _recentFiles.value = _recentFiles.value.map {
-                        if (it.uri == file.uri) it.copy(deckStats = stats) else it
+                        if (it.uri == file.uri) it.copy(deckStats = stats, dueCount = dueCount, nextDueEpochSeconds = nextDue) else it
                     }
                 } catch (_: Exception) { }
             }
@@ -121,11 +128,27 @@ class VocaViewModel : ViewModel() {
             data.session.decks.size
         } else {
             val maxDeckUsed = data.cards.maxOfOrNull { it.deck } ?: 0
-            maxOf(maxDeckUsed + 1, 6) // 6 = default Leitner deck count
+            maxOf(maxDeckUsed + 1, 6)
         }
         val stats = MutableList(numDecks) { 0 }
         data.cards.forEach { card -> if (card.deck in 0 until numDecks) stats[card.deck]++ }
         return stats
+    }
+
+    private fun computeDueInfo(data: VocaData): Pair<Int, Long?> {
+        val now = LocalDateTime.now()
+        val zone = java.time.ZoneId.systemDefault()
+        var dueCount = 0
+        var nextDue: Long? = null
+        for (card in data.cards) {
+            if (card.due == null || !card.due!!.isAfter(now)) {
+                dueCount++
+            } else {
+                val epoch = card.due!!.atZone(zone).toEpochSecond()
+                if (nextDue == null || epoch < nextDue) nextDue = epoch
+            }
+        }
+        return Pair(dueCount, nextDue)
     }
 
     private suspend fun getFileName(context: Context, uri: Uri): String = withContext(Dispatchers.IO) {
@@ -140,10 +163,11 @@ class VocaViewModel : ViewModel() {
     private suspend fun addRecentFile(context: Context, uri: Uri) = withContext(Dispatchers.IO) {
         val name = getFileName(context, uri)
         val stats = _deckStats.value.joinToString(",")
+        val (dueCount, nextDue) = currentData?.let { computeDueInfo(it) } ?: Pair(0, null)
         val prefs = context.getSharedPreferences("voca_prefs", Context.MODE_PRIVATE)
         val existing = prefs.getStringSet("recent_files_v2", emptySet())?.toMutableSet() ?: mutableSetOf()
         existing.removeAll { it.startsWith("${uri}|") }
-        existing.add("${uri}|${name}|${stats}")
+        existing.add("${uri}|${name}|${stats}|${dueCount}|${nextDue ?: ""}")
         prefs.edit().putStringSet("recent_files_v2", existing).apply()
         _recentFiles.value = existing.map { it.toRecentFile() }.sortedWith(Comparator { a, b -> NATURAL_ORDER.compare(a.name, b.name) })
     }
@@ -163,12 +187,13 @@ class VocaViewModel : ViewModel() {
                     context.contentResolver.openInputStream(uri)?.use { VocaPersistence.read(it) }
                 } ?: return@launch
                 val stats = computeStats(data)
+                val (dueCount, nextDue) = computeDueInfo(data)
                 val name = withContext(Dispatchers.IO) { getFileName(context, uri) }
                 withContext(Dispatchers.IO) {
                     val prefs = context.getSharedPreferences("voca_prefs", Context.MODE_PRIVATE)
                     val existing = prefs.getStringSet("recent_files_v2", emptySet())?.toMutableSet() ?: mutableSetOf()
                     existing.removeAll { it.startsWith("${uri}|") }
-                    existing.add("${uri}|${name}|${stats.joinToString(",")}")
+                    existing.add("${uri}|${name}|${stats.joinToString(",")}|${dueCount}|${nextDue ?: ""}")
                     prefs.edit().putStringSet("recent_files_v2", existing).commit()
                     _recentFiles.value = existing.map { it.toRecentFile() }.sortedWith(Comparator { a, b -> NATURAL_ORDER.compare(a.name, b.name) })
                 }
@@ -385,9 +410,11 @@ private val NATURAL_ORDER = Comparator<String> { a, b ->
 }
 
 private fun String.toRecentFile(): RecentFile {
-    val parts = split("|", limit = 3)
+    val parts = split("|", limit = 5)
     val uri = Uri.parse(parts[0])
     val name = if (parts.size > 1) parts[1] else "Unknown"
     val stats = if (parts.size > 2) parts[2].split(",").mapNotNull { it.toIntOrNull() } else emptyList()
-    return RecentFile(uri, name, stats)
+    val dueCount = if (parts.size > 3) parts[3].toIntOrNull() ?: 0 else 0
+    val nextDue = if (parts.size > 4) parts[4].toLongOrNull() else null
+    return RecentFile(uri, name, stats, dueCount, nextDue)
 }

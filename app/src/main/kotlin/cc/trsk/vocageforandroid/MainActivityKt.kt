@@ -431,7 +431,30 @@ fun FileOverviewTile(file: cc.trsk.vocageforandroid.ui.RecentFile, onOpen: () ->
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
         ) {
             Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
-                Text(file.name, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    Text(file.name, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
+                    val dueLabel = when {
+                        file.dueCount > 0 -> "${file.dueCount} due"
+                        file.nextDueEpochSeconds != null -> {
+                            val secsUntil = file.nextDueEpochSeconds - System.currentTimeMillis() / 1000
+                            val hoursUntil = secsUntil / 3600
+                            val daysUntil = hoursUntil / 24
+                            when {
+                                daysUntil >= 1 -> "in ${daysUntil}d"
+                                hoursUntil >= 1 -> "in ${hoursUntil}h"
+                                else -> "soon"
+                            }
+                        }
+                        else -> null
+                    }
+                    if (dueLabel != null) {
+                        Text(
+                            dueLabel,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (file.dueCount > 0) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
                 if (file.deckStats.isNotEmpty() && total > 0) {
                     Spacer(Modifier.height(8.dp))
                     Row(
