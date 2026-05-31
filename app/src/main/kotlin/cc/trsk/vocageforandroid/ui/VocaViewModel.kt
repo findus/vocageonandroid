@@ -298,11 +298,11 @@ class VocaViewModel : ViewModel() {
         afterAction(context)
     }
 
-    // Swipe left: stay on same deck, reset due interval
+    // Swipe left: stay on same deck, mark immediately due (try again this session)
     fun keepOnDeck(context: Context) {
         val data = currentData ?: return
         val card = data.cards.getOrNull(currentCardIndex) ?: return
-        card.due = LocalDateTime.now().plusMinutes(sessionInterval(data.session, card.deck))
+        card.due = LocalDateTime.now()
         afterAction(context)
     }
 
