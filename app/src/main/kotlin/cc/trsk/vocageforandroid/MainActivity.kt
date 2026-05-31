@@ -10,6 +10,7 @@ import androidx.compose.runtime.getValue
 import cc.trsk.vocageforandroid.ui.VocaUiState
 import cc.trsk.vocageforandroid.ui.VocaViewModel
 import cc.trsk.vocageforandroid.ui.theme.VocageandroidTheme
+import kotlinx.coroutines.runBlocking
 
 class MainActivity : ComponentActivity() {
     private val viewModel: VocaViewModel by viewModels()
@@ -26,6 +27,15 @@ class MainActivity : ComponentActivity() {
                     is VocaUiState.Learning -> LearningScreen(viewModel)
                     is VocaUiState.Settings -> SettingsScreen(viewModel)
                 }
+            }
+        }
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        if (!isChangingConfigurations) {
+            runBlocking {
+                viewModel.saveCurrentFile(this@MainActivity)
             }
         }
     }

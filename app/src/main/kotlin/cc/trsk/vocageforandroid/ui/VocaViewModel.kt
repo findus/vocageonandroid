@@ -377,6 +377,20 @@ class VocaViewModel : ViewModel() {
         }
     }
 
+    suspend fun saveCurrentFile(context: Context) {
+        val data = currentData ?: return
+        val uri = currentUri ?: return
+        withContext(Dispatchers.IO) {
+            try {
+                context.contentResolver.openFileDescriptor(uri, "wt")?.use { pfd ->
+                    java.io.FileOutputStream(pfd.fileDescriptor).use {
+                        VocaPersistence.write(it, data)
+                    }
+                }
+            } catch (_: Exception) { }
+        }
+    }
+
     fun showDeckDetails(deckIndex: Int) {
         val data = currentData ?: return
         val cards = data.cards.filter { it.deck == deckIndex }
