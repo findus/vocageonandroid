@@ -250,18 +250,15 @@ fun LearningScreen(viewModel: VocaViewModel = viewModel()) {
                                         scope.launch {
                                             when {
                                                 isDownSwipe -> {
-                                                    if (rotated) launch { flipRotation.animateTo(0f, tween(250)) }
-                                                    offsetY.animateTo(2000f, tween(300))
+offsetY.animateTo(2000f, tween(300))
                                                     resetCard(); viewModel.demote(context)
                                                 }
                                                 offsetX.value > swipeThreshold -> {
-                                                    if (rotated) launch { flipRotation.animateTo(0f, tween(250)) }
-                                                    offsetX.animateTo(2000f, tween(300))
+offsetX.animateTo(2000f, tween(300))
                                                     resetCard(); viewModel.promote(context)
                                                 }
                                                 offsetX.value < -swipeThreshold -> {
-                                                    if (rotated) launch { flipRotation.animateTo(0f, tween(250)) }
-                                                    offsetX.animateTo(-2000f, tween(300))
+offsetX.animateTo(-2000f, tween(300))
                                                     resetCard(); viewModel.keepOnDeck(context)
                                                 }
                                                 else -> {
