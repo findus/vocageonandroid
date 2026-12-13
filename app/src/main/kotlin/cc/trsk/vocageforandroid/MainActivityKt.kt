@@ -32,6 +32,14 @@ import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontFamily
 import kotlin.math.roundToInt
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -58,6 +66,47 @@ fun FileSelectionScreen(viewModel: VocaViewModel = viewModel()) {
             viewModel.registerFile(context, uri)
         }
     }
+
+    val staleFile by viewModel.staleFile.collectAsState()
+    val relinkLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
+        val old = staleFile
+        if (uri != null && old != null) {
+            context.contentResolver.takePersistableUriPermission(
+                uri,
+                android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                android.content.Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+            )
+            viewModel.relinkFile(context, old.uri, uri)
+        } else {
+            viewModel.dismissStaleFile()
+        }
+    }
+
+    staleFile?.let { file ->
+        AlertDialog(
+            onDismissRequest = { viewModel.dismissStaleFile() },
+            title = { Text("File link expired") },
+            text = {
+                Text(
+                    "\"${file.name}\" can't be opened anymore. Your cloud app (e.g. Nextcloud) " +
+                    "probably changed its internal file ID after an update or resync. " +
+                    "The file itself is fine — pick it again to restore the link."
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = { relinkLauncher.launch(arrayOf("*/*")) }) { Text("Pick again") }
+            },
+            dismissButton = {
+                Row {
+                    TextButton(onClick = { viewModel.forgetStaleFile(context, file.uri) }) { Text("Remove") }
+                    TextButton(onClick = { viewModel.dismissStaleFile() }) { Text("Cancel") }
+                }
+            }
+        )
+    }
+
+    val fileMetadata by viewModel.fileMetadata.collectAsState()
+    fileMetadata?.let { FileMetadataDialog(it, onDismiss = { viewModel.dismissMetadata() }) }
 
     Scaffold(
         topBar = {
@@ -86,7 +135,8 @@ fun FileSelectionScreen(viewModel: VocaViewModel = viewModel()) {
                     FileOverviewTile(
                         file = file,
                         onOpen = { viewModel.loadFile(context, file.uri) },
-                        onDelete = { viewModel.removeRecentFile(context, file.uri) }
+                        onDelete = { viewModel.removeRecentFile(context, file.uri) },
+                        onLongPress = { viewModel.showMetadata(context, file) }
                     )
                 }
             }
@@ -370,7 +420,66 @@ fun DeckStatsBar(stats: List<Int>, activeDeck: Int? = null, onDeckClick: (Int) -
 }
 
 @Composable
-fun FileOverviewTile(file: cc.trsk.vocageforandroid.ui.RecentFile, onOpen: () -> Unit, onDelete: () -> Unit) {
+fun FileMetadataDialog(meta: cc.trsk.vocageforandroid.ui.FileMetadata, onDismiss: () -> Unit) {
+    val clipboard = LocalClipboardManager.current
+    val allText = buildString {
+        appendLine("Path: ${meta.path ?: "unknown"}")
+        meta.pathSource?.let { appendLine("Path source: $it") }
+        meta.error?.let { appendLine("Error: $it") }
+        meta.entries.forEach { (k, v) -> appendLine("$k: $v") }
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(meta.name) },
+        text = {
+            if (meta.loading) {
+                Box(Modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator()
+                }
+            } else {
+                SelectionContainer {
+                    Column(
+                        Modifier.verticalScroll(rememberScrollState()),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        MetadataRow("Path", meta.path ?: "unknown")
+                        meta.pathSource?.let {
+                            Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                        meta.error?.let {
+                            Text("Provider error: $it", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+                        }
+                        HorizontalDivider()
+                        meta.entries.forEach { (k, v) -> MetadataRow(k, v) }
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = onDismiss) { Text("Close") } },
+        dismissButton = {
+            if (!meta.loading) {
+                TextButton(onClick = { clipboard.setText(AnnotatedString(allText)) }) { Text("Copy") }
+            }
+        }
+    )
+}
+
+@Composable
+private fun MetadataRow(label: String, value: String) {
+    Column {
+        Text(label, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(value, style = MaterialTheme.typography.bodyMedium, fontFamily = FontFamily.Monospace)
+    }
+}
+
+@Composable
+fun FileOverviewTile(
+    file: cc.trsk.vocageforandroid.ui.RecentFile,
+    onOpen: () -> Unit,
+    onDelete: () -> Unit,
+    onLongPress: () -> Unit = {}
+) {
+    val haptic = LocalHapticFeedback.current
     val deleteButtonWidth = 72.dp
     val deleteButtonWidthPx = with(LocalDensity.current) { deleteButtonWidth.toPx() }
     val fullSwipeThreshold = deleteButtonWidthPx * 2.5f
@@ -405,9 +514,29 @@ fun FileOverviewTile(file: cc.trsk.vocageforandroid.ui.RecentFile, onOpen: () ->
                         val down = awaitFirstDown(requireUnconsumed = false)
                         var totalDrag = androidx.compose.ui.geometry.Offset.Zero
                         var isDragging = false
+                        var longPressed = false
+                        val longPressAt = down.uptimeMillis + viewConfiguration.longPressTimeoutMillis
+                        var lastTime = down.uptimeMillis
                         while (true) {
-                            val event = awaitPointerEvent()
+                            val event = if (!isDragging && !longPressed) {
+                                withTimeoutOrNull((longPressAt - lastTime).coerceAtLeast(0L)) { awaitPointerEvent() }
+                            } else {
+                                awaitPointerEvent()
+                            }
+                            if (event == null) {
+                                // Held without moving past the long-press timeout.
+                                longPressed = true
+                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                onLongPress()
+                                continue
+                            }
                             val change = event.changes.find { it.id == down.id } ?: break
+                            lastTime = change.uptimeMillis
+                            if (longPressed) {
+                                change.consume()
+                                if (!change.pressed) break
+                                continue
+                            }
                             val delta = change.positionChange()
                             totalDrag += delta
                             if (!isDragging && abs(totalDrag.x) > viewConfiguration.touchSlop) isDragging = true
@@ -417,7 +546,8 @@ fun FileOverviewTile(file: cc.trsk.vocageforandroid.ui.RecentFile, onOpen: () ->
                             }
                             if (!change.pressed) break
                         }
-                        if (!isDragging) { if (offsetX.value < 0f) snapBack() else onOpen() }
+                        if (longPressed) { if (offsetX.value < 0f) snapBack() }
+                        else if (!isDragging) { if (offsetX.value < 0f) snapBack() else onOpen() }
                         else when {
                             offsetX.value < -fullSwipeThreshold -> dismiss()
                             offsetX.value < -deleteButtonWidthPx / 2f -> snapReveal()
@@ -429,7 +559,7 @@ fun FileOverviewTile(file: cc.trsk.vocageforandroid.ui.RecentFile, onOpen: () ->
         ) {
             Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    Text(file.name, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
+                    Text(if (file.reachable == false) "${file.name} ⚠️" else file.name, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium, modifier = Modifier.weight(1f))
                     val dueLabel = when {
                         file.dueCount > 0 -> "${file.dueCount} due"
                         file.nextDueEpochSeconds != null -> {

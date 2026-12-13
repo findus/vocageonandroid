@@ -40,7 +40,9 @@ data class RecentFile(
     val name: String,
     val deckStats: List<Int> = emptyList(),
     val dueCount: Int = 0,
-    val nextDueEpochSeconds: Long? = null
+    val nextDueEpochSeconds: Long? = null,
+    /** null = not checked yet, false = provider could not open it. */
+    val reachable: Boolean? = null
 )
 
 class VocaViewModel : ViewModel() {
@@ -74,6 +76,28 @@ class VocaViewModel : ViewModel() {
     private val _message = MutableSharedFlow<String>(extraBufferCapacity = 1)
     val message: SharedFlow<String> = _message.asSharedFlow()
 
+    /**
+     * A recent file whose stored URI no longer resolves. Cloud providers like Nextcloud
+     * build document IDs from their local database row IDs, which change when the app
+     * resyncs or migrates its database, so an old persisted URI can silently go stale.
+     */
+    private val _staleFile = MutableStateFlow<RecentFile?>(null)
+    val staleFile: StateFlow<RecentFile?> = _staleFile.asStateFlow()
+
+    private val _fileMetadata = MutableStateFlow<FileMetadata?>(null)
+    val fileMetadata: StateFlow<FileMetadata?> = _fileMetadata.asStateFlow()
+
+    fun showMetadata(context: Context, file: RecentFile) {
+        _fileMetadata.value = FileMetadata(file.name, loading = true)
+        viewModelScope.launch {
+            _fileMetadata.value = withContext(Dispatchers.IO) { FileMetadataReader.read(context, file) }
+        }
+    }
+
+    fun dismissMetadata() {
+        _fileMetadata.value = null
+    }
+
     private var currentData: VocaData? = null
     private var currentUri: Uri? = null
     private var currentCardIndex: Int = -1
@@ -99,13 +123,18 @@ class VocaViewModel : ViewModel() {
             val missing = _recentFiles.value
             for (file in missing) {
                 try {
-                    val (stats, dueCount, nextDue) = withContext(Dispatchers.IO) {
+                    val result = withContext(Dispatchers.IO) {
                         context.contentResolver.openInputStream(file.uri)?.use { stream ->
                             val data = VocaPersistence.read(stream)
                             val (dc, nd) = computeDueInfo(data)
                             Triple(computeStats(data), dc, nd)
                         }
-                    } ?: continue
+                    }
+                    if (result == null) {
+                        setReachable(file.uri, false)
+                        continue
+                    }
+                    val (stats, dueCount, nextDue) = result
 
                     withContext(Dispatchers.IO) {
                         val p = context.getSharedPreferences("voca_prefs", Context.MODE_PRIVATE)
@@ -116,11 +145,27 @@ class VocaViewModel : ViewModel() {
                     }
 
                     _recentFiles.value = _recentFiles.value.map {
-                        if (it.uri == file.uri) it.copy(deckStats = stats, dueCount = dueCount, nextDueEpochSeconds = nextDue) else it
+                        if (it.uri == file.uri) it.copy(deckStats = stats, dueCount = dueCount, nextDueEpochSeconds = nextDue, reachable = true) else it
                     }
-                } catch (_: Exception) { }
+                } catch (e: Exception) {
+                    // IO/permission errors mean the provider couldn't hand us the file (stale
+                    // link, offline, revoked). Anything else is a parse problem: file is reachable.
+                    setReachable(file.uri, !(e is java.io.IOException || e is SecurityException))
+                }
             }
         }
+    }
+
+    private fun setReachable(uri: Uri, reachable: Boolean) {
+        _recentFiles.value = _recentFiles.value.map { if (it.uri == uri) it.copy(reachable = reachable) else it }
+    }
+
+    /** Rebuilds the list from stored entries, keeping the reachability already checked this run. */
+    private fun publishRecentFiles(entries: Collection<String>) {
+        val known = _recentFiles.value.associate { it.uri to it.reachable }
+        _recentFiles.value = entries.map { it.toRecentFile() }
+            .map { it.copy(reachable = known[it.uri]) }
+            .sortedWith(Comparator { a, b -> NATURAL_ORDER.compare(a.name, b.name) })
     }
 
     private fun computeStats(data: VocaData): List<Int> {
@@ -169,7 +214,8 @@ class VocaViewModel : ViewModel() {
         existing.removeAll { it.startsWith("${uri}|") }
         existing.add("${uri}|${name}|${stats}|${dueCount}|${nextDue ?: ""}")
         prefs.edit().putStringSet("recent_files_v2", existing).apply()
-        _recentFiles.value = existing.map { it.toRecentFile() }.sortedWith(Comparator { a, b -> NATURAL_ORDER.compare(a.name, b.name) })
+        publishRecentFiles(existing)
+        setReachable(uri, true)
     }
 
     fun removeRecentFile(context: Context, uri: Uri) {
@@ -195,7 +241,8 @@ class VocaViewModel : ViewModel() {
                     existing.removeAll { it.startsWith("${uri}|") }
                     existing.add("${uri}|${name}|${stats.joinToString(",")}|${dueCount}|${nextDue ?: ""}")
                     prefs.edit().putStringSet("recent_files_v2", existing).commit()
-                    _recentFiles.value = existing.map { it.toRecentFile() }.sortedWith(Comparator { a, b -> NATURAL_ORDER.compare(a.name, b.name) })
+                    publishRecentFiles(existing)
+                    setReachable(uri, true)
                 }
             } catch (e: Exception) {
                 Toast.makeText(context, "Could not read file: ${e.message}", Toast.LENGTH_SHORT).show()
@@ -216,9 +263,52 @@ class VocaViewModel : ViewModel() {
                 addRecentFile(context, uri)
                 startSession(context)
             } catch (e: Exception) {
-                Toast.makeText(context, "Error loading file: ${e.message}", Toast.LENGTH_SHORT).show()
+                if (isStaleUriError(e)) {
+                    setReachable(uri, false)
+                    _staleFile.value = _recentFiles.value.firstOrNull { it.uri == uri }
+                        ?: RecentFile(uri, uri.lastPathSegment ?: "Unknown")
+                } else {
+                    Toast.makeText(context, "Error loading file: ${e.message}", Toast.LENGTH_SHORT).show()
+                }
             }
         }
+    }
+
+    private fun isStaleUriError(e: Exception): Boolean =
+        e is java.io.FileNotFoundException || e is SecurityException
+
+    fun dismissStaleFile() {
+        _staleFile.value = null
+    }
+
+    /** Drops a stale entry and its persisted permission, then registers the newly picked URI. */
+    fun relinkFile(context: Context, oldUri: Uri, newUri: Uri) {
+        _staleFile.value = null
+        if (oldUri != newUri) {
+            try {
+                context.contentResolver.releasePersistableUriPermission(
+                    oldUri,
+                    android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                        android.content.Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                )
+            } catch (_: SecurityException) {
+                // Permission was already gone along with the document.
+            }
+            removeRecentFile(context, oldUri)
+        }
+        registerFile(context, newUri)
+    }
+
+    fun forgetStaleFile(context: Context, uri: Uri) {
+        _staleFile.value = null
+        try {
+            context.contentResolver.releasePersistableUriPermission(
+                uri,
+                android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION or
+                    android.content.Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+            )
+        } catch (_: SecurityException) { }
+        removeRecentFile(context, uri)
     }
 
     private fun updateStats() {
