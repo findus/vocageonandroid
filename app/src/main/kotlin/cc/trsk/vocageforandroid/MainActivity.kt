@@ -16,6 +16,7 @@ import androidx.lifecycle.lifecycleScope
 import cc.trsk.vocageforandroid.ui.VocaUiState
 import cc.trsk.vocageforandroid.ui.VocaViewModel
 import cc.trsk.vocageforandroid.ui.theme.VocageandroidTheme
+import cc.trsk.vocageforandroid.widget.DueWidget
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 
@@ -37,6 +38,8 @@ class MainActivity : ComponentActivity() {
         lifecycleScope.launch {
             viewModel.recentFiles.collect { files ->
                 NotificationScheduler.scheduleAll(this@MainActivity, files)
+                // Every list change follows a cache write (read, save, add, remove).
+                DueWidget.refresh(this@MainActivity)
             }
         }
         setContent {

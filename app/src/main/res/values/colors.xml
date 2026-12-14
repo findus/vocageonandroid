@@ -1,4 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <color name="ic_launcher_background">#F5EDD6</color>
+    <!-- Widget: light fallback; values-night / values-v31 override. -->
+    <color name="widget_bg">#F5EDD6</color>
+    <color name="widget_accent">#6650A4</color>
+    <color name="widget_text">#1C1B1F</color>
+    <color name="widget_text_secondary">#625B71</color>
 </resources>

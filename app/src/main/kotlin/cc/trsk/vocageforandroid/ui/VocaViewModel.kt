@@ -9,6 +9,7 @@ import cc.trsk.vocageforandroid.data.VocaCard
 import cc.trsk.vocageforandroid.data.VocaData
 import cc.trsk.vocageforandroid.data.VocaPersistence
 import cc.trsk.vocageforandroid.data.VocaSession
+import cc.trsk.vocageforandroid.widget.DueCache
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -126,6 +127,7 @@ class VocaViewModel : ViewModel() {
                     val result = withContext(Dispatchers.IO) {
                         context.contentResolver.openInputStream(file.uri)?.use { stream ->
                             val data = VocaPersistence.read(stream)
+                            DueCache.store(context, file.uri, data)
                             val (dc, nd) = computeDueInfo(data)
                             Triple(computeStats(data), dc, nd)
                         }
@@ -209,6 +211,7 @@ class VocaViewModel : ViewModel() {
         val name = getFileName(context, uri)
         val stats = _deckStats.value.joinToString(",")
         val (dueCount, nextDue) = currentData?.let { computeDueInfo(it) } ?: Pair(0, null)
+        currentData?.let { DueCache.store(context, uri, it) }
         val prefs = context.getSharedPreferences("voca_prefs", Context.MODE_PRIVATE)
         val existing = prefs.getStringSet("recent_files_v2", emptySet())?.toMutableSet() ?: mutableSetOf()
         existing.removeAll { it.startsWith("${uri}|") }
@@ -232,6 +235,7 @@ class VocaViewModel : ViewModel() {
                 val data = withContext(Dispatchers.IO) {
                     context.contentResolver.openInputStream(uri)?.use { VocaPersistence.read(it) }
                 } ?: return@launch
+                DueCache.store(context, uri, data)
                 val stats = computeStats(data)
                 val (dueCount, nextDue) = computeDueInfo(data)
                 val name = withContext(Dispatchers.IO) { getFileName(context, uri) }

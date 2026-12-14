@@ -22,5 +22,7 @@ class BootReceiver : BroadcastReceiver() {
             RecentFile(uri, name, stats, dueCount, nextDue)
         }
         NotificationScheduler.scheduleAll(context, files)
+        // Alarms don't survive a reboot; re-rendering re-arms the widget's next-due alarm.
+        cc.trsk.vocageforandroid.widget.DueWidget.refresh(context)
     }
 }
